@@ -186,21 +186,26 @@ def diffusion_neg_log_posterior(log_alpha: float, D_or_S: np.ndarray,
     # print(f'likelihood: {neg_loglik}, prior: {neg_logprior}')
     return neg_loglik + neg_logprior
 
+
+## TO CONSIDER: Should I use a prior on alpha
 def diffusion_log_marginal_likelihood(data: np.ndarray, entity_graph,
                             is_similarity: bool) -> Tuple[float, Dict[str, Any]]:
+    # def obj(x):
+    #     log_alpha = x[0]
+    #     return diffusion_neg_log_posterior(log_alpha, data, entity_graph, is_similarity=is_similarity)    
+
     def obj(x):
-        log_alpha = x[0]
-        return diffusion_neg_log_posterior(log_alpha, data, entity_graph, is_similarity=is_similarity)    
+        alpha = np.exp(x[0])
+        return diffusion_neg_loglike(data, entity_graph, is_similarity, alpha)
    
     result = minimize(obj, x0=np.log([1.0]), method="L-BFGS-B", bounds = [(LOG_ALPHA_MIN, LOG_ALPHA_MAX)])
     if not result.success:
         warnings.warn(f"Alpha optimisation did not converge: {result.message}")
     x_star = result.x
     neglogpost_at_mode = obj(x_star)
-    log_posterior = -neglogpost_at_mode
-    # print(f'posterior: {log_posterior}')
-    laplace_corr = laplace_correction(obj, x_star)
-    log_marginal = log_posterior + laplace_corr
-    # print(f'marginal: {log_marginal}')
+    # log_posterior = -neglogpost_at_mode
+    # laplace_corr = laplace_correction(obj, x_star)
+    # log_marginal = log_posterior + laplace_corr
     params = {'Alpha': np.exp(x_star[0]), 'Log_alpha': x_star[0]}
-    return log_marginal, params
+    return -neglogpost_at_mode, params
+    # return log_marginal, params
