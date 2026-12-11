@@ -302,7 +302,8 @@ def plot_all(graphs: List[Tuple[str, object]],
              bar_left_inset: float = 0.05,     # <- extra L padding for bar axis
              bar_right_inset: float = 0.05,    # <- extra R padding for bar axis
              bar_top_inset: float = 0.08,
-             kernel: str = 'reg_laplacian'):     # <- extra gap from the fig top
+             kernel: str = 'reg_laplacian',
+             save=True):     # <- extra gap from the fig top
     """
     Renders rows of up to 3 graph panels + a per-row bar plot at right.
     All bar plots share the same baseline (global min score) and y-scale.
@@ -370,8 +371,8 @@ def plot_all(graphs: List[Tuple[str, object]],
                      left_inset=bar_left_inset,
                      right_inset=bar_right_inset,
                      top_inset=bar_top_inset)
-    
-    fig.savefig(save_path, dpi=220, bbox_inches="tight")
+    if save:
+        fig.savefig(save_path, dpi=220, bbox_inches="tight")
     return fig
 
 

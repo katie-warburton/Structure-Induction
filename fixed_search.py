@@ -3,7 +3,7 @@ import numpy as np
 from typing import Tuple, Set
 from collections import deque
 from graphs_and_forms import ClusterGraph, StructuralForm
-from likelihoods_diffusion import diffusion_neg_loglike
+from likelihoods_diffusion import diffusion_neg_loglike, diffusion_neg_log_posterior
 import scoring
 import structural_prior
 from config import EPSILON, N_RESTARTS, PARTNERS_PER
@@ -18,13 +18,9 @@ def find_score(graph: ClusterGraph, form: StructuralForm, data: np.ndarray,
                alpha: float, reg_theta: bool = REG_THETA):
     """log P(D | S, alpha) + log P(S | F), with alpha held fixed."""
     entity_graph = scoring.cluster_graph_to_entity_graph(graph)
-    ll = -diffusion_neg_loglike(data, entity_graph, is_similarity=False, alpha=alpha)
+    ll = -diffusion_neg_loglike(data, entity_graph, False, alpha=alpha)
     prior = structural_prior.log_structural_prior(graph, form, reg_theta=reg_theta)
     return ll + prior, {"alpha": alpha, "log_likelihood": ll, "prior": prior}
- 
- 
-def _store(graph, params):
-    graph.metadata.setdefault("opt_params", {}).update(params)
 
 def nodes_within_k(adj, start, k=None):
     """
