@@ -133,7 +133,7 @@ def diffusion_neg_loglike(D_or_S: np.ndarray,
     neg_loglik = 0.5 * f_eff * (n_ent * np.log(2 * np.pi) + logdet_K + np.trace(K_inv_S))
     return neg_loglik
 
-# TO DO: eventually change to analytical gradient
+# TO DO: change to analytical gradient (if decide to use)
 def compute_hessian(func, x, epsilon=1e-4, *args, **kwargs):
     """
     Finite-difference Hessian using central differences on the objective.
@@ -187,7 +187,7 @@ def diffusion_neg_log_posterior(log_alpha: float, D_or_S: np.ndarray,
     return neg_loglik + neg_logprior
 
 
-## TO CONSIDER: Should I use a prior on alpha
+## TO CONSIDER: Should I use a prior on alpha or not
 def diffusion_log_marginal_likelihood(data: np.ndarray, entity_graph,
                             is_similarity: bool) -> Tuple[float, Dict[str, Any]]:
     # def obj(x):
