@@ -2,6 +2,7 @@
 __pycache__/
 logs/
 plots/
+plots_diffusion/
 .DS_Store
 .gitignore
 
