@@ -1,28 +1,32 @@
+### Updated to optionally work with a diffusion kernel
 
 import numpy as np
 from typing import Tuple, List, Dict
 from graphs_and_forms import ClusterGraph, ProductClusterGraph, StructuralForm, SplitProposal
 from graph_cleaning import refine_graph_topology, move_individual_entities, simplify_graph
 from scoring import find_score
-from config import *
+from graphs_and_forms import ClusterGraph, StructuralForm
+from likelihoods_diffusion import diffusion_neg_loglike
+from config import EPSILON, N_RESTARTS, PARTNERS_PER
 import random
 import logging
 
 logger = logging.getLogger(__name__)
 
 
-def search_over_forms(forms: List[StructuralForm], data: np.ndarray, n_entities: int, is_similarity: bool) -> Dict[str, Tuple[object, float]]:
+def search_over_forms(forms: List[StructuralForm], data: np.ndarray, 
+                      n_entities: int, is_similarity: bool, kernel: str = 'reg_laplacian') -> Dict[str, Tuple[object, float]]:
     results = {}
     for form in forms:
         logger.important("***** Looking at form: %s *****", form.name)
-        graphs = greedy_search(form, data, n_entities, is_similarity, restarts=N_RESTARTS)
+        graphs = greedy_search(form, data, n_entities, is_similarity, restarts=N_RESTARTS, kernel=kernel)
         graphs.sort(key=lambda x: x[1], reverse=True)  # higher score first
 
         # re-score with comparable theta for product forms (grid/cylinder)
         if form.name in ("grid", "cylinder"):
             rescored = []
             for g, _ in graphs:
-                score, opt_params = find_score(g, form, data, is_similarity, speed='slow', reg_theta=True)
+                score, opt_params = find_score(g, form, data, is_similarity, speed='slow', reg_theta=True, kernel=kernel)
                 g.metadata.setdefault("opt_params", {}).update(opt_params)
                 rescored.append((g, score))
             graphs = sorted(rescored, key=lambda x: x[1], reverse=True)
@@ -42,7 +46,8 @@ def greedy_search(form: StructuralForm,
                   data: np.ndarray,
                   n_entities: int,
                   is_similarity: bool,
-                  restarts: int) -> list[tuple[object, float]]:
+                  restarts: int,
+                  kernel: str = 'reg_laplacian') -> list[tuple[object, float]]:
     """
     Greedy top-down search for best cluster_graph under a given form.
     One best graph per restart is produced (local optimum). Returns list of (ClusterGraph, score).
@@ -53,7 +58,7 @@ def greedy_search(form: StructuralForm,
     for ri in range(restarts):
         logging.info("*** RESTART %d ***", ri+1)
         current = form.initial_structure(n_entities)
-        current_score, opt_params = find_score(current, form, data, is_similarity, speed='slow')
+        current_score, opt_params = find_score(current, form, data, is_similarity, speed='slow', kernel=kernel)
         current.metadata.setdefault("opt_params", {}).update(opt_params)
         best_this_restart = (current, current_score)
 
@@ -69,7 +74,7 @@ def greedy_search(form: StructuralForm,
                 if len(P.parent_members) <= 1:
                     continue # can't split
                 # logger.info("Splitting a node with %d entities, children IDs=%s", len(P.parent_members), [c for c in P.children])
-                new_graph, new_score = split_cluster(P, current, current_score, form, data, is_similarity)
+                new_graph, new_score = split_cluster(P, current, current_score, form, data, is_similarity, kernel=kernel)
                 # print(new_graph)
                 # logger.debug("Split result for cluster %d: new_score=%.6f (current_score=%.6f)", cluster_id, new_score, current_score)
                 candidate_graphs.append((new_graph, new_score))
@@ -77,7 +82,7 @@ def greedy_search(form: StructuralForm,
             # if product graph (grid or cylinder), also test splits between clusters in the full grid
             # not just between clusters in the component graphs
             if isinstance(current, ProductClusterGraph):
-                candidate_graphs = candidate_graphs + product_cluster_splits(current, current_score, form, data, is_similarity)
+                candidate_graphs = candidate_graphs + product_cluster_splits(current, current_score, form, data, is_similarity, kernel=kernel)
 
             if not candidate_graphs:
                 break
@@ -87,7 +92,8 @@ def greedy_search(form: StructuralForm,
             top_graph, top_score = candidate_graphs[0]
 
             refined_graph, refined_score, near_misses = refine_graph_topology(
-                top_graph, top_score, form, data, is_similarity, near_k=4, radius=3
+                top_graph, top_score, form, data, is_similarity, near_k=4, radius=3,
+                kernel=kernel
             )
             if refined_score > top_score:
                 top_graph, top_score = refined_graph, refined_score
@@ -99,16 +105,18 @@ def greedy_search(form: StructuralForm,
             # else, exit loop
             if top_score < current_score + EPSILON:
                 refined_graph, refined_score, near_misses = refine_graph_topology(
-                    top_graph, top_score, form, data, is_similarity, near_k=4, radius=None
+                    top_graph, top_score, form, data, is_similarity, near_k=4, radius=None,
+                    kernel=kernel
                 )
                 if refined_score > top_score:
                     top_graph, top_score = refined_graph, refined_score
                 refined_graph, refined_score, near_misses = move_individual_entities(
-                    top_graph, top_score, form, data, is_similarity, near_k=4, radius=None
+                    top_graph, top_score, form, data, is_similarity, near_k=4, radius=None,
+                    kernel=kernel
                 )
                 if refined_score > top_score:
                     top_graph, top_score = refined_graph, refined_score
-                top_score, opt_params = find_score(top_graph, form, data, is_similarity, speed='slow')
+                top_score, opt_params = find_score(top_graph, form, data, is_similarity, speed='slow', kernel=kernel)
                 top_graph.metadata.setdefault("opt_params", {}).update(opt_params)
 
             logger.info("Top score: %.6f; Graph: %s", top_score, top_graph)
@@ -128,7 +136,7 @@ def greedy_search(form: StructuralForm,
     return best_graphs
 
 
-def product_cluster_splits(current, base_score, form, data, is_similarity):
+def product_cluster_splits(current, base_score, form, data, is_similarity, kernel = 'reg_laplacian'):
     """For each occupied product cell with >1 entities, try splitting with each empty neighbour."""
 
     product_graph: ClusterGraph = current.form_cartesian_product()
@@ -166,7 +174,7 @@ def product_cluster_splits(current, base_score, form, data, is_similarity):
             )
 
             moved_prod_graph, moved_score = split_cluster(
-                prop, product_graph, base_score, form, data, is_similarity
+                prop, product_graph, base_score, form, data, is_similarity, kernel=kernel
             )
 
             # map the resulting product assignments back into row/col assignments
@@ -203,7 +211,7 @@ def product_cluster_splits(current, base_score, form, data, is_similarity):
 
 
 def split_cluster(proposal, current, current_score, form: StructuralForm,
-                  data: np.ndarray, is_similarity: bool, near_k: int = 4) -> Tuple[ClusterGraph, float]:
+                  data: np.ndarray, is_similarity: bool, near_k: int = 4, kernel: str = 'reg_laplacian') -> Tuple[ClusterGraph, float]:
     """
     Evaluate a proposed split by seeding two entities into `proposal.children` and greedily
     assigning the rest of the parent's members. Returns the best-scoring candidate graph.
@@ -257,7 +265,7 @@ def split_cluster(proposal, current, current_score, form: StructuralForm,
                 assign[seed_b] = child2
             candidate.update_entity_assignments(assign)
 
-            best_score, opt_params = find_score(candidate, form, data, is_similarity, speed='fast')
+            best_score, opt_params = find_score(candidate, form, data, is_similarity, speed='fast', kernel=kernel)
             candidate.metadata.setdefault("opt_params", {}).update(opt_params)
 
             others = [m for m in proposal.parent_members if m not in (seed_a, seed_b)]
@@ -273,7 +281,7 @@ def split_cluster(proposal, current, current_score, form: StructuralForm,
                     a1 = cand1.entity_assignments.copy()
                     a1[o] = child1
                 cand1.update_entity_assignments(a1)
-                score1, opt_params = find_score(cand1, form, data, is_similarity, speed='fast')
+                score1, opt_params = find_score(cand1, form, data, is_similarity, speed='fast', kernel=kernel)
                 cand1.metadata.setdefault("opt_params", {}).update(opt_params)
 
                 # try put o in child2
@@ -286,7 +294,7 @@ def split_cluster(proposal, current, current_score, form: StructuralForm,
                     a2 = cand2.entity_assignments.copy()
                     a2[o] = child2
                 cand2.update_entity_assignments(a2)
-                score2, opt_params = find_score(cand2, form, data, is_similarity, speed='fast')
+                score2, opt_params = find_score(cand2, form, data, is_similarity, speed='fast', kernel=kernel)
                 cand2.metadata.setdefault("opt_params", {}).update(opt_params)
 
                 # choose better
@@ -334,12 +342,11 @@ def split_cluster(proposal, current, current_score, form: StructuralForm,
     # optimise the top 1 + near_k graphs and return the best one
     finalists = valid[: max(1, min(1 + near_k, len(valid)))]
     best_graph = finalists[0]
-    best_score, opt_params = find_score(finalists[0], form, data, is_similarity, speed='slow')
+    best_score, best_params = find_score(best_graph, form, data, is_similarity, speed='slow', kernel=kernel)
     for i, g in enumerate(finalists[1:]):
-        s, opt_params = find_score(g, form, data, is_similarity, speed='slow')
+        s, params = find_score(g, form, data, is_similarity, speed='slow', kernel=kernel)
         if s > best_score:
             logger.info("Graph # %d after splitting yielded a higher optimised score.", i+2)
-            best_graph, best_score = g, s
-    best_graph.metadata.setdefault("opt_params", {}).update(opt_params)
-
+            best_graph, best_score, best_params = g, s, params
+    best_graph.metadata.setdefault("opt_params", {}).update(best_params)
     return best_graph, best_score

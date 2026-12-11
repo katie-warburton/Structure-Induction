@@ -9,7 +9,7 @@ from networkx.drawing.nx_agraph import graphviz_layout
 import matplotlib.patheffects as pe
 
 
-def build_graph(cg, len_scale: float = 1.0):
+def build_graph(cg, len_scale: float = 1.0, kernel:str = 'reg_laplacian'):
     """
     Build a NetworkX graph whose node ids are the global ids:
       - entity nodes use eid (from cg.entity_idx_to_eid)
@@ -18,43 +18,75 @@ def build_graph(cg, len_scale: float = 1.0):
 
     Edge lengths come from cg.metadata['opt_params']['untied']['log_ls'].
     """
-    # local -> global maps
-    local_ent_to_eid: Dict[int, object] = dict(getattr(cg, "entity_idx_to_eid", {}))  # idx -> eid
-    local_lat_to_cid: Dict[int, object] = dict(getattr(cg, "latent_lid_to_cid", {}))  # lid -> cid
+    local_ent_to_eid = dict(getattr(cg, "entity_idx_to_eid", {}))
+    local_lat_to_cid = dict(getattr(cg, "latent_lid_to_cid", {}))
 
-    # global -> local inverses (for labeling)
-    gid2local_entity: Dict[object, int] = {eid: idx for idx, eid in local_ent_to_eid.items()}
-    gid2local_cluster: Dict[object, int] = {cid: lid for lid, cid in local_lat_to_cid.items()}
-
-    log_map: Dict[Tuple[object, object], float] = (
-        cg.metadata.get("opt_params", {}).get("untied", {}).get("log_ls", {})
-    )
-
+    gid2local_entity = {
+        eid: idx for idx, eid in local_ent_to_eid.items()
+    }
+    gid2local_cluster = {
+        cid: lid for lid, cid in local_lat_to_cid.items()
+    }
     G = nx.Graph()
+    if kernel == 'diffusion':
+        for eid in gid2local_entity:
+            G.add_node(eid, kind="entity")
+        for lid in cg.latent_ids:
+            cid = local_lat_to_cid[lid]
+            G.add_node(cid, kind="cluster")
+        # Add entity-to-cluster edges
+        for idx, lid in enumerate(cg.entity_assignments):
+            if lid != -1:
+                eid = local_ent_to_eid[idx]
+                cid = local_lat_to_cid[lid]
 
-    for (u_gid, v_gid), logL in log_map.items():
-        length = np.exp(float(logL)) * float(len_scale)
+                G.add_edge(
+                    eid, cid,
+                    length=1.0,
+                    spring_weight=1.0,
+                    kind="edge"
+                )
+        # Add latent-to-latent edges
+        for lid, neighbors in cg.latent_adjacency.items():
+            cid1 = local_lat_to_cid[lid]
 
-        if u_gid in gid2local_cluster:
-            G.add_node(u_gid, kind="cluster")
-        elif u_gid in gid2local_entity:
-            G.add_node(u_gid, kind="entity")
+            for neighbor in neighbors:
+                cid2 = local_lat_to_cid[neighbor]
 
-        if v_gid in gid2local_cluster:
-            G.add_node(v_gid, kind="cluster")
-        elif v_gid in gid2local_entity:
-            G.add_node(v_gid, kind="entity")
-
-        G.add_edge(
-            u_gid,
-            v_gid,
-            length=length,
-            spring_weight=1.0 / max(length, 1e-12),
-            kind="edge",
+                G.add_edge(
+                    cid1, cid2,
+                    length=1.0,
+                    spring_weight=1.0,
+                    kind="edge"
+                )
+    else:
+        # Regularized laplacian plotting
+        log_map = (
+            cg.metadata.get("opt_params", {})
+            .get("untied", {})
+            .get("log_ls", {})
         )
 
-    return G, gid2local_entity, gid2local_cluster
+        for (u_gid, v_gid), logL in log_map.items():
+            length = np.exp(float(logL)) * float(len_scale)
 
+            if u_gid in gid2local_cluster:
+                G.add_node(u_gid, kind="cluster")
+            elif u_gid in gid2local_entity:
+                G.add_node(u_gid, kind="entity")
+
+            if v_gid in gid2local_cluster:
+                G.add_node(v_gid, kind="cluster")
+            elif v_gid in gid2local_entity:
+                G.add_node(v_gid, kind="entity")
+
+            G.add_edge(
+                u_gid, v_gid,
+                length=length,
+                spring_weight=1.0 / max(length, 1e-12),
+                kind="edge"
+            )
+    return G, gid2local_entity, gid2local_cluster
 
 def compute_layout_fewer_crossings(G, scale, engine="neato"):
     """
@@ -82,12 +114,13 @@ def compute_layout_fewer_crossings(G, scale, engine="neato"):
 
 def compute_fixed_entity_positions(cg_top,
                                    len_scale: float,
-                                   scale: float):
+                                   scale: float,
+                                   kernel: str = 'reg_laplacian'):
     """
     Use the best scoring graph to place entities and clusters,
     then freeze entity positions for the other graphs.
     """
-    G_top, _, _ = build_graph(cg_top, len_scale=len_scale)
+    G_top, _, _ = build_graph(cg_top, len_scale=len_scale, kernel=kernel)
     pos_top = nx.kamada_kawai_layout(G_top, weight="length", scale=scale)
 
     entity_pos = {n: p for n, p in pos_top.items() if G_top.nodes[n].get("kind") == "entity"}
@@ -102,10 +135,11 @@ def plot_one_graph(cg,
                     scale: float,
                     seed: int,
                     title: Optional[str] = None,
-                    ax: Optional[plt.Axes] = None):
+                    ax: Optional[plt.Axes] = None,
+                    kernel: str = 'reg_laplacian'):
     """
     """
-    G, e_gid2loc, _ = build_graph(cg, len_scale=len_scale)
+    G, e_gid2loc, _ = build_graph(cg, len_scale=len_scale, kernel=kernel)
 
     if ax is None:
         fig, ax = plt.subplots(figsize=(6, 5))
@@ -267,7 +301,8 @@ def plot_all(graphs: List[Tuple[str, object]],
             panels_per_row: int = 3,
              bar_left_inset: float = 0.05,     # <- extra L padding for bar axis
              bar_right_inset: float = 0.05,    # <- extra R padding for bar axis
-             bar_top_inset: float = 0.08):     # <- extra gap from the fig top
+             bar_top_inset: float = 0.08,
+             kernel: str = 'reg_laplacian'):     # <- extra gap from the fig top
     """
     Renders rows of up to 3 graph panels + a per-row bar plot at right.
     All bar plots share the same baseline (global min score) and y-scale.
@@ -281,7 +316,7 @@ def plot_all(graphs: List[Tuple[str, object]],
             name_to_cg[nm] = cg.form_cartesian_product()
 
     top_cg = name_to_cg.get(best_name, graphs[0][1])
-    fixed_entity_pos = compute_fixed_entity_positions(cg_top=top_cg, len_scale=len_scale, scale=scale)
+    fixed_entity_pos = compute_fixed_entity_positions(cg_top=top_cg, len_scale=len_scale, scale=scale, kernel=kernel)
 
     n_graphs = len(graphs) # number of graph panels
     rows = int(np.ceil(n_graphs / panels_per_row))+1
@@ -319,7 +354,7 @@ def plot_all(graphs: List[Tuple[str, object]],
                 plot_one_graph(
                     cg, fixed_entity_pos, plot_type=plot_type, entity_names=entity_names,
                     len_scale=len_scale, scale=scale, seed=seed,
-                    title=name, ax=ax
+                    title=name, ax=ax, kernel=kernel
                 )
                 if name == best_name:
                     rect = plt.Rectangle((-0.1, -0.1), 1.2, 1.3, transform=ax.transAxes,

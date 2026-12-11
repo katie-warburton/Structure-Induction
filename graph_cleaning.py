@@ -1,4 +1,6 @@
 
+### Updated to optionally work with a diffusion kernel
+
 from heapq import nlargest
 from collections import deque
 import random
@@ -147,6 +149,10 @@ def simplify_graph(G) -> ClusterGraph:
     
     if G.__class__.__name__ == "ProductClusterGraph":
         RULES_AXIS = (lambda axis: rule_a_axis(axis), lambda axis: rule_b_axis(axis))
+        # if SIMPLIFY_SPACERS:
+        #     RULES_AXIS = (lambda axis: rule_a_axis(axis), lambda axis: rule_b_axis(axis))
+        # else:
+        #     RULES_AXIS = (lambda axis: rule_a_axis(axis),)
         axes = ["row", "col"]
         random.shuffle(axes)
         for axis in axes:
@@ -166,6 +172,10 @@ def simplify_graph(G) -> ClusterGraph:
         return G
     
     RULES = (rule_a, rule_b, rule_c)
+    # if SIMPLIFY_SPACERS:
+    #     RULES = (rule_a, rule_b, rule_c)
+    # else:
+    #     RULES = (rule_a,)
     not_changing: Set[int] = set()
     while True:
         # try each rule once per round unless didn't change last round
@@ -185,7 +195,7 @@ def simplify_graph(G) -> ClusterGraph:
     return G
 
 
-def refine_graph_topology(current, current_score, form, data, is_similarity, near_k=4, radius=None):
+def refine_graph_topology(current, current_score, form, data, is_similarity, near_k=4, radius=None, kernel='reg_laplacian'):
     """
     Try different ways to change to graph topology to see if it improves the score:
       (a) moving/swapping entities between nodes
@@ -212,18 +222,18 @@ def refine_graph_topology(current, current_score, form, data, is_similarity, nea
         for ax in order:
             graph_ax, score_ax, near_misses_ax = move_and_swap_entities_for_product_graph(
                 best_graph, best_score, form, data, is_similarity,
-                axis=ax, radius=radius
+                axis=ax, radius=radius, kernel=kernel
             )
             consider(graph_ax, score_ax)
             all_near_misses.extend(near_misses_ax)
     else:
-        graph, score, near_misses = move_and_swap_entities(best_graph, best_score, form, data, is_similarity, radius=radius)
+        graph, score, near_misses = move_and_swap_entities(best_graph, best_score, form, data, is_similarity, radius=radius, kernel=kernel)
         consider(graph, score)
         all_near_misses.extend(near_misses)
 
     # tree / hierarchy reattachments
     if form.name in ("tree", "hierarchy"):
-        graph, score, near_misses = reattach_tree_hierarchy(best_graph, best_score, form, data, is_similarity)
+        graph, score, near_misses = reattach_tree_hierarchy(best_graph, best_score, form, data, is_similarity, kernel=kernel)
         consider(graph, score)
         all_near_misses.extend(near_misses)
 
@@ -235,7 +245,7 @@ def refine_graph_topology(current, current_score, form, data, is_similarity, nea
         for ax in order:
             graph_ax, score_ax, near_misses_ax = collapse_dimension(
                 best_graph, best_score, form, data, is_similarity,
-                axis=ax
+                axis=ax, kernel=kernel
             )
             consider(graph_ax, score_ax)
             all_near_misses.extend(near_misses_ax)
@@ -243,19 +253,19 @@ def refine_graph_topology(current, current_score, form, data, is_similarity, nea
         # run the regular (non-product) moves/swaps on the product graph
         prod = best_graph.form_cartesian_product()
         prod_best, prod_best_score, prod_near = move_and_swap_entities(
-            prod, best_score, form, data, is_similarity, radius=radius
+            prod, best_score, form, data, is_similarity, radius=radius, kernel=kernel
         )
         lifted_best = product_to_ProductClusterGraph(prod_best, best_graph)
-        s_lifted_best = fast_score(lifted_best, form, data, is_similarity)
+        s_lifted_best = fast_score(lifted_best, form, data, is_similarity, kernel=kernel)
         consider(lifted_best, s_lifted_best)
 
         for pcand, ps in prod_near[:4]:
             lifted = product_to_ProductClusterGraph(pcand, best_graph)
-            s_lifted = fast_score(lifted, form, data, is_similarity)
+            s_lifted = fast_score(lifted, form, data, is_similarity, kernel=kernel)
             all_near_misses.append((lifted, s_lifted))
 
     # optimise lengths of the best graph
-    best_score, opt_params = find_score(best_graph, form, data, is_similarity, speed='slow')
+    best_score, opt_params = find_score(best_graph, form, data, is_similarity, speed='slow', kernel=kernel)
     best_graph.metadata.setdefault("opt_params", {}).update(opt_params)
 
     # finalise near misses (top-4 excluding the final best)
@@ -305,14 +315,14 @@ def product_to_ProductClusterGraph(prod_cand, template_grid):
     return lifted
 
 
-def fast_score(graph, form, data, is_similarity):
-    score, opt_params = find_score(graph, form, data, is_similarity, speed='fast')
+def fast_score(graph, form, data, is_similarity, kernel='reg_laplacian'):
+    score, opt_params = find_score(graph, form, data, is_similarity, speed='fast', kernel=kernel)
     graph.metadata.setdefault("opt_params", {}).update(opt_params)
     return score
 
 
 def move_and_swap_entities_for_product_graph(G: ProductClusterGraph, base_score, form, data, is_similarity,
-                                axis: str, radius=None):
+                                axis: str, radius=None, kernel:str = 'reg_laplacian'):
     """
     Within-component moves/swaps for ProductClusterGraph along one axis ('row' or 'col').
     Only reassign that axis; keep the other axis fixed.
@@ -356,7 +366,7 @@ def move_and_swap_entities_for_product_graph(G: ProductClusterGraph, base_score,
                     new_col[assignments == u] = v
                     cand.update_entity_assignments(list(zip(other_assignments.tolist(), new_col.tolist())))
                 cand = simplify_graph(cand)
-                s = fast_score(cand, form, data, is_similarity)
+                s = fast_score(cand, form, data, is_similarity, kernel=kernel)
                 if s > best_score + EPSILON:
                     improved = True
                     best_graph, best_score = cand, s
@@ -386,7 +396,7 @@ def move_and_swap_entities_for_product_graph(G: ProductClusterGraph, base_score,
                     new_col[mask_v] = u
                     cand.update_entity_assignments(list(zip(other_assignments.tolist(), new_col.tolist())))
                 cand = simplify_graph(cand)
-                s = fast_score(cand, form, data, is_similarity)
+                s = fast_score(cand, form, data, is_similarity, kernel=kernel)
                 if s > best_score + EPSILON:
                     improved = True
                     best_graph, best_score = cand, s
@@ -398,7 +408,7 @@ def move_and_swap_entities_for_product_graph(G: ProductClusterGraph, base_score,
 
 
 def move_and_swap_entities(G: ClusterGraph, base_score, form, data, is_similarity,
-                         radius=None):
+                         radius=None, kernel='reg_laplacian'):
     """Moves and swaps for non-product ClusterGraphs."""
     near_misses = []
     best_graph = G
@@ -436,7 +446,7 @@ def move_and_swap_entities(G: ClusterGraph, base_score, form, data, is_similarit
                 na[assigns == u] = v
                 cand.update_entity_assignments(na)
                 cand = simplify_graph(cand)
-                s = fast_score(cand, form, data, is_similarity)
+                s = fast_score(cand, form, data, is_similarity, kernel=kernel)
                 if s > best_score + EPSILON:
                     improved = True
                     best_graph, best_score = cand, s
@@ -458,7 +468,7 @@ def move_and_swap_entities(G: ClusterGraph, base_score, form, data, is_similarit
                 na[mask_v] = u
                 cand.update_entity_assignments(na)
                 cand = simplify_graph(cand)
-                s = fast_score(cand, form, data, is_similarity)
+                s = fast_score(cand, form, data, is_similarity, kernel=kernel)
                 if s > best_score + EPSILON:
                     improved = True
                     best_graph, best_score = cand, s
@@ -495,7 +505,7 @@ def nodes_within_k(adj, start, k=None):
     return out
 
 
-def reattach_tree_hierarchy(G, base_score, form, data, is_similarity):
+def reattach_tree_hierarchy(G, base_score, form, data, is_similarity, kernel='reg_laplacian'):
     """
     For trees (nodes+entities): reparent entities under any leaf; and move subtree roots.
     For hierarchies (nodes only): try reattaching nodes (no entity moves).
@@ -582,7 +592,7 @@ def reattach_tree_hierarchy(G, base_score, form, data, is_similarity):
 
                 cand.normalise()
                 cand = simplify_graph(cand)
-                s = fast_score(cand, form, data, is_similarity)
+                s = fast_score(cand, form, data, is_similarity, kernel=kernel)
                 if s > best_score + EPSILON:
                     improved = True
                     best_graph, best_score = cand, s
@@ -594,7 +604,7 @@ def reattach_tree_hierarchy(G, base_score, form, data, is_similarity):
 
 
 def collapse_dimension(G: ProductClusterGraph, base_score, form, data,
-                                   is_similarity, axis: str):
+                                   is_similarity, axis: str, kernel:str = 'reg_laplacian'):
     """
     Try to collapse dimensions by effectively removing one node from a row/col chain:
       - For a candidate row/col r with >=1 entities, if the full graph has more empty cells
@@ -703,7 +713,7 @@ def collapse_dimension(G: ProductClusterGraph, base_score, form, data,
         # simplify (this will remove the now-unoccupied row/col node)
         cand = simplify_graph(cand)
 
-        s = fast_score(cand, form, data, is_similarity)
+        s = fast_score(cand, form, data, is_similarity, kernel=kernel)
         if s > best_score + EPSILON:
             best_graph, best_score = cand, s
         else:
@@ -714,7 +724,7 @@ def collapse_dimension(G: ProductClusterGraph, base_score, form, data,
 
 
 def move_individual_entities_for_product_graph(
-    G, base_score, form, data, is_similarity, near_k=4, radius=3
+    G, base_score, form, data, is_similarity, near_k=4, radius=3, kernel='reg_laplacian'
 ):
     """
     Moving individual entities between cells in the cartesian product graph.
@@ -784,7 +794,7 @@ def move_individual_entities_for_product_graph(
                     cand.update_entity_assignments(list(zip(new_row.tolist(), new_col.tolist())))
 
                     cand = simplify_graph(cand)
-                    s = fast_score(cand, form, data, is_similarity)
+                    s = fast_score(cand, form, data, is_similarity, kernel=kernel)
 
                     if s > best_score + EPSILON:
                         best_graph, best_score = cand, s
@@ -806,12 +816,12 @@ def move_individual_entities_for_product_graph(
 
 
 def move_individual_entities(
-    G, base_score, form, data, is_similarity, near_k=4, radius=3
+    G, base_score, form, data, is_similarity, near_k=4, radius=3, kernel='reg_laplacian'
 ):
     """
     """
     if form.name in ('grid', 'cylinder'):
-        return move_individual_entities_for_product_graph(G, base_score, form, data, is_similarity, near_k, radius)
+        return move_individual_entities_for_product_graph(G, base_score, form, data, is_similarity, near_k, radius, kernel=kernel)
 
     near_misses = []
     best_graph = G
@@ -857,7 +867,7 @@ def move_individual_entities(
                     na[i] = v
                     cand.update_entity_assignments(na)
                     cand = simplify_graph(cand)
-                    s = fast_score(cand, form, data, is_similarity)
+                    s = fast_score(cand, form, data, is_similarity, kernel=kernel)
 
                     if s > best_score + EPSILON:
                         best_graph, best_score = cand, s

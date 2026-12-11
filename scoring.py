@@ -1,8 +1,10 @@
+### Updated to optionally work with a diffusion kernel
 
 from graphs_and_forms import ClusterGraph, StructuralForm, ProductClusterGraph, EntityGraph
 from structural_prior import log_structural_prior
 from likelihoods import log_marginal_likelihood, neg_log_posterior
-from typing import Dict, Any
+from likelihoods_diffusion import diffusion_neg_loglike, diffusion_neg_log_posterior, diffusion_log_marginal_likelihood
+from typing import Dict, Any, Optional
 import numpy as np
 import logging
 
@@ -61,25 +63,18 @@ def cluster_graph_to_entity_graph(cluster_graph: ClusterGraph) -> EntityGraph:
     return eg
 
 
-def get_params(cluster_graph: ClusterGraph, entity_graph: EntityGraph, form: StructuralForm, data: np.ndarray, is_similarity: bool) -> Dict[str, Any]:
-
-    # parent_meta = current.metadata
-    # parent_tied = None
-    # if parent_meta and "opt_params" in parent_meta:
-    #     parent_tied = parent_meta["opt_params"].get("tied")  # expects dict with "log_l", "log_sigma"
-    # else:
-    #     _, params = find_score(current, form, data, is_similarity, speed='slow')
-    #     parent_tied = params.get("tied")  # expects dict with "log_l", "log_sigma"
-    # log_l_init = parent_tied["log_l"]
-    # log_sigma_init = parent_tied["log_sigma"]
-    # tied_params = np.array([log_l_init, log_sigma_init], dtype=float)
-
+def get_params(cluster_graph: ClusterGraph, entity_graph: EntityGraph, form: StructuralForm, data: np.ndarray, is_similarity: bool, kernel_type: str = 'reg_laplacian') -> Dict:
     if cluster_graph.metadata and "opt_params" in cluster_graph.metadata:
-        return cluster_graph.metadata["opt_params"]
+        params = cluster_graph.metadata["opt_params"]
+        if kernel_type == 'diffusion' and 'Alpha' in params:
+            return params
+        if kernel_type == 'reg_laplacian' and ('tied' in params or 'untied' in params):
+            return params
+    if kernel_type == 'diffusion':
+        _, params = diffusion_log_marginal_likelihood(data, entity_graph, is_similarity=is_similarity)
     else:
         _, params = log_marginal_likelihood(data, entity_graph, form, tied_only=False, is_similarity=is_similarity)
-        return params
-
+    return params
 
 def build_fast_params_vector(entity_graph: EntityGraph, opt_params: Dict[str, Any]) -> np.ndarray:
     """
@@ -105,7 +100,9 @@ def build_fast_params_vector(entity_graph: EntityGraph, opt_params: Dict[str, An
     return np.array(log_ls + [log_sigma], dtype=float)
 
 
-def find_score(cluster_graph: ClusterGraph, form: StructuralForm, data: np.ndarray, is_similarity: bool, speed: str, reg_theta: bool = False) -> float:
+def find_score(cluster_graph: ClusterGraph, form: StructuralForm, 
+               data: np.ndarray, is_similarity: bool, speed: str, 
+               reg_theta: bool = False, kernel: str = 'reg_laplacian') -> float:
     """
     Compute log posterior = log P(S,F|D) = log P(D|S) + log P(S|F).
     If speed = 'fast', just evaluate this with given params (weights + sigma).
@@ -130,27 +127,47 @@ def find_score(cluster_graph: ClusterGraph, form: StructuralForm, data: np.ndarr
     logger.debug("Data after excluding unassigned entities: %s", data[mask, :])
 
     entity_graph = cluster_graph_to_entity_graph(restricted_graph)
+    if kernel == 'diffusion':
+        if is_similarity:
+            model_data = data[np.ix_(mask, mask)]
+        else:
+            model_data = data[mask, :]
+        if speed == 'fast':
+            opt_params = get_params(cluster_graph, entity_graph, form, data[np.ix_(mask, mask)], is_similarity=is_similarity, kernel_type=kernel)
+            # Use a fixed alpha
+            log_alpha = opt_params['Log_alpha']
+            neg_ll = diffusion_neg_log_posterior(log_alpha, model_data, entity_graph,
+                                                  is_similarity)
+            ll = -neg_ll
+            alpha = np.exp(log_alpha)
+            opt_params = {'Alpha': alpha,'Log_alpha': log_alpha}
+        elif speed == 'slow':
+            # Optimise alpha and integrate it out
+            ll, opt_params = diffusion_log_marginal_likelihood(model_data,entity_graph,is_similarity)
 
-    if speed == 'fast':
-        if is_similarity:
-            opt_params = get_params(cluster_graph, entity_graph, form, data[np.ix_(mask, mask)], is_similarity=True)
-            vec = build_fast_params_vector(entity_graph, opt_params)
-            neg_ll = neg_log_posterior(vec, data[np.ix_(mask, mask)], entity_graph, tied='none', is_similarity=True)
         else:
-            opt_params = get_params(cluster_graph, entity_graph, form, data[mask, :], is_similarity=False)
-            vec = build_fast_params_vector(entity_graph, opt_params)
-            neg_ll = neg_log_posterior(vec, data[mask, :], entity_graph, tied='none', is_similarity=False)
-        ll = -neg_ll
-    elif speed == 'med':
-        if is_similarity:
-            ll, opt_params = log_marginal_likelihood(data[np.ix_(mask, mask)], entity_graph, form, tied_only=True, is_similarity=True)
+            raise ValueError( "For the diffusion kernel, speed must be 'fast' or 'slow'.")
+    elif kernel == 'reg_laplacian':
+        if speed == 'fast':
+            if is_similarity:
+                opt_params = get_params(cluster_graph, entity_graph, form, data[np.ix_(mask, mask)], is_similarity=True, kernel_type=kernel)
+                vec = build_fast_params_vector(entity_graph, opt_params)
+                neg_ll = neg_log_posterior(vec, data[np.ix_(mask, mask)], entity_graph, tied='none', is_similarity=True, kernel_type=kernel)
+            else:
+                opt_params = get_params(cluster_graph, entity_graph, form, data[mask, :], is_similarity=False)
+                vec = build_fast_params_vector(entity_graph, opt_params)
+                neg_ll = neg_log_posterior(vec, data[mask, :], entity_graph, tied='none', is_similarity=False)
+            ll = -neg_ll
+        elif speed == 'med':
+            if is_similarity:
+                ll, opt_params = log_marginal_likelihood(data[np.ix_(mask, mask)], entity_graph, form, tied_only=True, is_similarity=True)
+            else:
+                ll, opt_params = log_marginal_likelihood(data[mask, :], entity_graph, form, tied_only=True, is_similarity=False)
         else:
-            ll, opt_params = log_marginal_likelihood(data[mask, :], entity_graph, form, tied_only=True, is_similarity=False)
-    else:
-        if is_similarity:
-            ll, opt_params = log_marginal_likelihood(data[np.ix_(mask, mask)], entity_graph, form, tied_only=False, is_similarity=True)
-        else:
-            ll, opt_params = log_marginal_likelihood(data[mask, :], entity_graph, form, tied_only=False, is_similarity=False)
+            if is_similarity:
+                ll, opt_params = log_marginal_likelihood(data[np.ix_(mask, mask)], entity_graph, form, tied_only=False, is_similarity=True)
+            else:
+                ll, opt_params = log_marginal_likelihood(data[mask, :], entity_graph, form, tied_only=False, is_similarity=False)
     prior = log_structural_prior(restricted_graph, form, reg_theta=reg_theta)
     total = ll + prior
     logger.debug("ll=%.4f, prior=%.4f, total=%.4f", ll, prior, total)
