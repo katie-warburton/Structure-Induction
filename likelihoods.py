@@ -1,4 +1,5 @@
 
+### Changed ALPHA to SHAPE here
 import numpy as np
 from scipy.optimize import minimize, check_grad
 from graphs_and_forms import EntityGraph
@@ -203,7 +204,7 @@ def neg_log_posterior(params: np.ndarray,
         prior_l = 0.0
         for log_l in log_l_dict.values():
             l = np.exp(log_l)
-            prior_l += BETA * l - (ALPHA - 1) * log_l
+            prior_l += BETA * l - (SHAPE - 1) * log_l
     else:
         raise ValueError(f"Unknown prior '{PRIOR}'")
 
@@ -252,7 +253,7 @@ def neg_log_posterior(params: np.ndarray,
             if PRIOR == 'exp':
                 grad[0] = logdet_grad_l + trace_grad_l + (BETA * l * len(edge_lengths))
             elif PRIOR == 'gamma':
-                grad[0] = logdet_grad_l + trace_grad_l + (BETA * l - (ALPHA-1)) * len(edge_lengths)
+                grad[0] = logdet_grad_l + trace_grad_l + (BETA * l - (SHAPE-1)) * len(edge_lengths)
         
         elif tied == 'int':
             # external edges (each has its own length)
@@ -287,7 +288,7 @@ def neg_log_posterior(params: np.ndarray,
                 if PRIOR == 'exp':
                     grad[j] = logdet_j + trace_j + (BETA * l_j)
                 elif PRIOR == 'gamma':
-                    grad[j] = logdet_j + trace_j + (BETA * l_j - (ALPHA - 1))
+                    grad[j] = logdet_j + trace_j + (BETA * l_j - (SHAPE - 1))
 
             # shared internal length
             E_int = np.zeros((n_nodes, n_nodes))
@@ -321,7 +322,7 @@ def neg_log_posterior(params: np.ndarray,
             if PRIOR == 'exp':
                 grad[idx_shared] = logdet_int + trace_int + (BETA * l_int * len(ordered_int_edges))
             elif PRIOR == 'gamma':
-                grad[idx_shared] = logdet_int + trace_int + (BETA * l_int - (ALPHA - 1)) * len(ordered_int_edges)
+                grad[idx_shared] = logdet_int + trace_int + (BETA * l_int - (SHAPE - 1)) * len(ordered_int_edges)
         
         elif tied == 'ext':
             # internal edges (each has its own length)
@@ -356,7 +357,7 @@ def neg_log_posterior(params: np.ndarray,
                 if PRIOR == 'exp':
                     grad[j] = logdet_j + trace_j + (BETA * l_j)
                 elif PRIOR == 'gamma':
-                    grad[j] = logdet_j + trace_j + (BETA * l_j - (ALPHA - 1))
+                    grad[j] = logdet_j + trace_j + (BETA * l_j - (SHAPE - 1))
 
             # shared external length
             E_ext = np.zeros((n_nodes, n_nodes))
@@ -390,7 +391,7 @@ def neg_log_posterior(params: np.ndarray,
             if PRIOR == 'exp':
                 grad[idx_shared] = logdet_ext + trace_ext + (BETA * l_ext * len(ordered_ext_edges))
             elif PRIOR == 'gamma':
-                grad[idx_shared] = logdet_ext + trace_ext + (BETA * l_ext - (ALPHA - 1)) * len(ordered_ext_edges)
+                grad[idx_shared] = logdet_ext + trace_ext + (BETA * l_ext - (SHAPE - 1)) * len(ordered_ext_edges)
 
         elif tied == 'none':
             # each edge has its own parameter
@@ -424,7 +425,7 @@ def neg_log_posterior(params: np.ndarray,
                 if PRIOR == 'exp':
                     grad[j] = logdet_grad_j + trace_grad_j + (BETA * l_j)
                 elif PRIOR == 'gamma':
-                    grad[j] = logdet_grad_j + trace_grad_j + (BETA * l_j - (ALPHA - 1))
+                    grad[j] = logdet_grad_j + trace_grad_j + (BETA * l_j - (SHAPE - 1))
 
         # gradient with respect to sigma (same for tied and untied)
         dP_dlogsigma_full = np.zeros_like(P_full)
